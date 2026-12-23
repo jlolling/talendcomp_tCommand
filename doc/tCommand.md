@@ -145,7 +145,7 @@ Both schemas are fixed and read only: one column `outputline` (`String`) with th
 - The order of the lines within one flow is the order of the output. Between the two flows the order is not exact, because both outputs are read by separate threads. If the order matters, switch on *Send error output as standard output*.
 - In mode *to global variable* the flows get no rows; they may still be connected.
 - The text is read with the default encoding of the job JVM (`file.encoding`). If the program writes another encoding, start the job with the matching `-Dfile.encoding=...` or let the program write UTF-8.
-- The process gets no input: its standard input stays open and empty. A program that waits for input waits until *Max Runtime* kills it.
+- The process gets no input: its standard input is closed at start. A program that reads from it gets end of file at once (for example `cat` without file ends immediately, `read` in a shell script fails). Up to version 1.6 the standard input stayed open, and such a program waited until *Max Runtime* killed it.
 
 ## Error handling
 
@@ -213,7 +213,7 @@ Output **to global variable**, no flow. In the next subjob (`OnSubjobOk`) a `tJa
 
 - No shell, see [Command line rules](#command-line-rules). Shell features need `sh -c` or `cmd /c`.
 - Only one exit code counts as success.
-- The process cannot get input (standard input).
+- The process cannot get input (standard input is closed). Give input as argument, file or environment variable, or with `sh -c 'myprog < input.txt'`.
 - *Max Runtime* kills the started process. Processes started by it (for example by a shell script) may keep running.
 - In mode *to global variable* the whole output is kept in memory.
 - The output encoding is the default encoding of the job JVM.
@@ -231,7 +231,8 @@ Output **to global variable**, no flow. In the next subjob (`OnSubjobOk`) a `tJa
 | `Unbalanced quotes in command: ...` | A quote in the *Single Command* is not closed, often because a variable value contains a quote. Use *Use Array Command*. |
 | `sh: <command>: command not found`, exit code 127, with `sh -c` | Component version up to 1.6 with *Single Command*: the argument got quotes around it. Update to 1.7 or use *Use Array Command* with the rows `"sh"`, `"-c"`, `"<command>"`. |
 | `No such file or directory` for a path with spaces | Version up to 1.6 (see above), or in *Single Command* the path is not in quotes, or it comes from a variable and was split. Use *Use Array Command*. |
-| The job hangs until *Max Runtime* (or forever) | The program waits for input from the standard input (for example `cat` without file, a password prompt). Give the input as argument or file, and set *Max Runtime*. |
+| The job hangs until *Max Runtime* (or forever) | Version up to 1.6: the program waits for input from the standard input (for example `cat` without file). Since 1.7 the standard input is closed. If it still hangs, the program waits for something else (a terminal, a network resource); set *Max Runtime*. |
+| The program fails with an error like `end of file`, `no input` or a failed password prompt | It reads from the standard input, which is closed. Give the input as argument or file (`sh -c 'myprog < input.txt'`) or use the non-interactive options of the program. |
 | `Process was killed. Exit code: 143` | *Max Runtime* was reached. Increase it or leave it empty. |
 | `ClassCastException` when reading `SUCCESSFUL` | It is a `Boolean`, not an `Integer`: `((Boolean) globalMap.get("tCommand_1_SUCCESSFUL"))`. |
 | High CPU load while a command runs (version up to 1.6) | The component waited for new lines without pause. Since version 1.7 it waits without using CPU. |

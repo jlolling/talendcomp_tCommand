@@ -499,4 +499,21 @@ public class TestProcessHelper {
 		assertEquals(0, h.getExitCode());
 	}
 
+	@Test
+	public void testStdinIsClosed() throws Exception {
+		if (OS.isFamilyWindows()) {
+			return;
+		}
+		ProcessHelper h = new ProcessHelper();
+		h.setMaxProcessRuntimeSec(10);
+		h.setSingleLineCommand("sh -c 'cat; read x; echo \"end:$?\"'");
+		long start = System.currentTimeMillis();
+		List<String> lines = runAndCollect(h);
+		long ms = System.currentTimeMillis() - start;
+		assertTrue("Process waited for input: " + ms + " ms", ms < 5000);
+		assertTrue("Process was killed", h.killed() == false);
+		assertEquals(0, h.getExitCode());
+		assertEquals(Arrays.asList("end:1"), lines);
+	}
+
 }

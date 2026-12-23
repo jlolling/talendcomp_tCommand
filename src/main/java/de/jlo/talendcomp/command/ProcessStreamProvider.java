@@ -44,9 +44,20 @@ public class ProcessStreamProvider implements ExecuteStreamHandler {
 		this.errorOutReader = new BufferedReader(new InputStreamReader(inputStream));
 	}
 
+	/**
+	 * The process gets no input: its standard input is closed at once,
+	 * so a program reading from it gets end of file instead of waiting forever.
+	 */
 	@Override
 	public void setProcessInputStream(OutputStream outputStream) throws IOException {
 		this.inputOutputStream = outputStream;
+		if (outputStream != null) {
+			try {
+				outputStream.close();
+			} catch (IOException e) {
+				// ignore, the process may already have ended
+			}
+		}
 	}
 
 	@Override
@@ -82,8 +93,8 @@ public class ProcessStreamProvider implements ExecuteStreamHandler {
 	}
 
 	/**
-	 * returns the process input stream
-	 * @return 
+	 * returns the process input stream (already closed)
+	 * @return the closed standard input of the process
 	 */
 	public OutputStream getInputOutputStream() {
 		return inputOutputStream;
