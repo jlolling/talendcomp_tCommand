@@ -21,7 +21,9 @@ import java.io.IOException;
 import java.text.SimpleDateFormat;
 import java.time.Duration;
 import java.util.Date;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Queue;
 import java.util.concurrent.ConcurrentLinkedQueue;
@@ -58,13 +60,20 @@ public class ProcessHelper {
 	private boolean sendErrOutputToStdOut = false;
 	private boolean commandProvided = false;
 	private int defaultOkExitCode = 0;
-	private boolean stdPumpThreadFinished = false;
-	private boolean errPumpThreadFinished = false;
+	private volatile boolean stdPumpThreadFinished = false;
+	private volatile boolean errPumpThreadFinished = false;
+	private final Object outputSignal = new Object();
 	private OutputListener listener = null;
 	private String errorDetectionString = null;
-	private boolean errorDetectedByOutput = false;
+	private volatile boolean errorDetectedByOutput = false;
 	private String errorLineDetected = null;
 	private String errorMessage = null;
+	/** maximum number of output lines kept for the error message of the error detection */
+	public static final int MAX_ERROR_MESSAGE_LINES = 20;
+	// guarded by errorLines
+	private final List<String> errorLines = new ArrayList<>();
+	private String errorDetectedInOutput = null; // STD or ERR, the output of the first match
+	private boolean errorLinesTruncated = false;
 	
 	public ProcessHelper() {
 		environmentMap.putAll(System.getenv()); // do not use the env map directly because not modifiable
@@ -91,17 +100,71 @@ public class ProcessHelper {
 	}
 	
 	/**
-	 * Creates the command line from a single line and parse it by spaces
+	 * Creates the command line from a single line and splits it at spaces.
+	 * Single or double quotes keep an argument with spaces together, the quotes are removed.
+	 * The arguments are passed as they are, no quotes are added (CommandLine.parse would add
+	 * double quotes around arguments with spaces, which breaks them on Unix).
 	 * @param command
-	 * @return
+	 * @return this to allow builder pattern
 	 */
 	public ProcessHelper setSingleLineCommand(String command) {
 		if (command == null || command.trim().isEmpty()) {
 			throw new IllegalArgumentException("single line command cannot be null or empty");
 		}
-		commandLine = CommandLine.parse(command);
-		commandProvided = true;
+		List<String> tokens = splitCommandLine(command);
+		if (tokens.isEmpty()) {
+			throw new IllegalArgumentException("single line command cannot be null or empty");
+		}
+		commandLine = null;
+		for (String token : tokens) {
+			addToCommandLine(token);
+		}
 		return this;
+	}
+	
+	/**
+	 * Splits a command line at white space. Text in single or double quotes is one part
+	 * (the quotes are removed), an empty quoted text is an empty part.
+	 * @param command
+	 * @return the parts
+	 */
+	public static List<String> splitCommandLine(String command) {
+		List<String> tokens = new ArrayList<>();
+		if (command == null) {
+			return tokens;
+		}
+		StringBuilder current = new StringBuilder();
+		char quote = 0;
+		boolean tokenStarted = false;
+		for (int i = 0; i < command.length(); i++) {
+			char c = command.charAt(i);
+			if (quote != 0) {
+				if (c == quote) {
+					quote = 0;
+				} else {
+					current.append(c);
+				}
+			} else if (c == '"' || c == '\'') {
+				quote = c;
+				tokenStarted = true;
+			} else if (Character.isWhitespace(c)) {
+				if (tokenStarted) {
+					tokens.add(current.toString());
+					current.setLength(0);
+					tokenStarted = false;
+				}
+			} else {
+				current.append(c);
+				tokenStarted = true;
+			}
+		}
+		if (quote != 0) {
+			throw new IllegalArgumentException("Unbalanced quotes in command: " + command);
+		}
+		if (tokenStarted) {
+			tokens.add(current.toString());
+		}
+		return tokens;
 	}
 	
 	/**
@@ -211,7 +274,6 @@ public class ProcessHelper {
 			public void run() {
 				BufferedReader reader = streamProvider.getStandardOutReader();
 				String line = null;
-				StringBuilder emb = new StringBuilder();
 				do {
 					try {
 						line = reader.readLine();
@@ -225,6 +287,7 @@ public class ProcessHelper {
 								stdAllContent.append("\n");
 							} else {
 								stdQueue.add(line);
+								signalOutput();
 							}
 							if (redirectOutputToConsole) {
 								System.out.println(line);
@@ -232,13 +295,7 @@ public class ProcessHelper {
 							if (listener != null) {
 								listener.info(line);
 							}
-							if (errorDetectionString != null && line.contains(errorDetectionString)) {
-								errorDetectedByOutput = true;
-								errorLineDetected = line;
-							}
-							if (errorDetectedByOutput) {
-								emb.append(line);
-							}
+							checkErrorDetection(OUTPUT_STD, line);
 						}
 					} catch (IOException e) {
 						errorMessage = e.getMessage();
@@ -252,12 +309,7 @@ public class ProcessHelper {
 				}
 				stdQueue.add(endMarker); // to notify about the end
 				stdPumpThreadFinished = true;
-				if (errorMessage != null) {
-					emb.append(errorMessage);
-				}
-				if (emb.length() > 0) {
-					errorMessage = emb.toString();
-				}
+				signalOutput();
 			}
 			
 		};
@@ -267,7 +319,6 @@ public class ProcessHelper {
 			public void run() {
 				BufferedReader reader = streamProvider.getErrorOutReader();
 				String line = null;
-				StringBuilder emb = new StringBuilder();
 				do {
 					try {
 						line = reader.readLine();
@@ -293,6 +344,7 @@ public class ProcessHelper {
 								} else {
 									errQueue.add(line);
 								}
+								signalOutput();
 							}
 							if (redirectOutputToConsole) {
 								if (sendErrOutputToStdOut) {
@@ -308,13 +360,7 @@ public class ProcessHelper {
 									listener.error(line);
 								}
 							}
-							if (errorDetectionString != null && line.contains(errorDetectionString)) {
-								errorDetectedByOutput = true;
-								errorLineDetected = line;
-							}
-							if (errorDetectedByOutput) {
-								emb.append(line);
-							}
+							checkErrorDetection(sendErrOutputToStdOut ? OUTPUT_STD : OUTPUT_ERR, line);
 						}
 					} catch (IOException e) {
 						errorMessage = e.getMessage();
@@ -328,12 +374,7 @@ public class ProcessHelper {
 				}
 				errQueue.add(endMarker); // to notify about the end
 				errPumpThreadFinished = true;
-				if (errorMessage != null) {
-					emb.append(errorMessage);
-				}
-				if (emb.length() > 0) {
-					errorMessage = emb.toString();
-				}
+				signalOutput();
 			}
 			
 		};
@@ -341,32 +382,89 @@ public class ProcessHelper {
 		errStreamer.start();
 	}
 	
+	private static final String OUTPUT_STD = "STD";
+	private static final String OUTPUT_ERR = "ERR";
+	
+	/**
+	 * Checks a line for the error detection text. The first matching line and the following lines
+	 * of the same output (up to MAX_ERROR_MESSAGE_LINES) are kept for the error message.
+	 * @param output STD or ERR, the output (flow) the line goes to
+	 * @param line the output line
+	 */
+	private void checkErrorDetection(String output, String line) {
+		if (errorDetectionString == null) {
+			return;
+		}
+		synchronized (errorLines) {
+			if (errorDetectedInOutput == null) {
+				if (line.contains(errorDetectionString)) {
+					errorDetectedInOutput = output;
+					errorLineDetected = line;
+					errorLines.add(line);
+					errorDetectedByOutput = true;
+				}
+			} else if (errorDetectedInOutput.equals(output)) {
+				if (errorLines.size() < MAX_ERROR_MESSAGE_LINES) {
+					errorLines.add(line);
+				} else {
+					errorLinesTruncated = true;
+				}
+			}
+		}
+	}
+	
+	private void signalOutput() {
+		synchronized (outputSignal) {
+			outputSignal.notifyAll();
+		}
+	}
+	
 	public boolean isStreamPumpThreadsFinished() {
 		return stdPumpThreadFinished && errPumpThreadFinished;
 	}
 	
 	/**
-	 * After the process has been started with the execute method, this method returns true if the standard or error output line is available. 
-	 * @return true if output is available
+	 * After the process has been started with the execute method, this method waits until
+	 * a standard or error output line is available (without using CPU while waiting).
+	 * @return true if a line is available (check hasCurrentStdLine and hasCurrentErrLine),
+	 *   false if both outputs have ended
+	 * @throws InterruptedException if the thread is interrupted while waiting
 	 */
-	public boolean next() {
-		// fetch a standard out line
-		if (stdStreamQueueHasData) {
-			stdLine = stdQueue.poll(); // returns null if the queue is empty
-			if (endMarker.equals(stdLine)) {
-				stdStreamQueueHasData = false;
-				stdLine = null;
+	public boolean next() throws InterruptedException {
+		stdLine = null;
+		errorLine = null;
+		while (true) {
+			// fetch a standard out line
+			if (stdStreamQueueHasData) {
+				String line = stdQueue.poll(); // returns null if the queue is empty
+				if (endMarker.equals(line)) {
+					stdStreamQueueHasData = false;
+				} else {
+					stdLine = line;
+				}
+			}
+			// fetch a error out line
+			if (errStreamQueueHasData) {
+				String line = errQueue.poll(); // returns null if the queue is empty
+				if (endMarker.equals(line)) {
+					errStreamQueueHasData = false;
+				} else {
+					errorLine = line;
+				}
+			}
+			if (stdLine != null || errorLine != null) {
+				return true;
+			}
+			if (stdStreamQueueHasData == false && errStreamQueueHasData == false) {
+				return false;
+			}
+			synchronized (outputSignal) {
+				if (stdQueue.isEmpty() && errQueue.isEmpty()) {
+					// the timeout only protects against a missed signal
+					outputSignal.wait(1000l);
+				}
 			}
 		}
-		// fetch a error out line
-		if (errStreamQueueHasData) {
-			errorLine = errQueue.poll(); // returns null if the queue is empty
-			if (endMarker.equals(errorLine)) {
-				errStreamQueueHasData = false;
-				errorLine = null;
-			}
-		}
-		return stdStreamQueueHasData || errStreamQueueHasData;
 	}
 	
 	public boolean killed() {
@@ -538,9 +636,16 @@ public class ProcessHelper {
 		return errorDetectionString;
 	}
 
+	/**
+	 * Set the text which marks the process as failed if an output line contains it.
+	 * @param errorDetectionString text, leading and trailing spaces are removed, null or empty disables the detection
+	 */
 	public void setErrorDetectionString(String errorDetectionString) {
 		if (errorDetectionString != null) {
 			errorDetectionString = errorDetectionString.trim();
+			if (errorDetectionString.isEmpty()) {
+				errorDetectionString = null;
+			}
 		}
 		this.errorDetectionString = errorDetectionString;
 	}
@@ -553,7 +658,21 @@ public class ProcessHelper {
 		return errorLineDetected;
 	}
 
+	/**
+	 * @return with error detection: the output line containing the error text and the following
+	 *   lines of the same output (at most MAX_ERROR_MESSAGE_LINES, then "..."), separated by line breaks.
+	 *   Otherwise the message of a start or read error, or null.
+	 */
 	public String getErrorMessage() {
+		synchronized (errorLines) {
+			if (errorLines.isEmpty() == false) {
+				StringBuilder sb = new StringBuilder(String.join("\n", errorLines));
+				if (errorLinesTruncated) {
+					sb.append("\n...");
+				}
+				return sb.toString();
+			}
+		}
 		return errorMessage;
 	}
 

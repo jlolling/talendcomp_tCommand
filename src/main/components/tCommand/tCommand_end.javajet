@@ -32,7 +32,7 @@
 			throw new Exception("Process was killed. Exit code: " + exitCode_<%=cid%>);
 		} else {
 			if (<%=cid%>.isErrorDetectedByOutput()) {
-				throw new Exception("Process failed because error output detected: " + <%=cid%>.getErrorMessage());
+				throw new Exception("Process failed because the output contains the error text \"" + <%=cid%>.getErrorDetectionString() + "\":\n" + <%=cid%>.getErrorMessage());
 			} else {
 				throw new Exception("Process failed with exit code: " + exitCode_<%=cid%>);
 			}
