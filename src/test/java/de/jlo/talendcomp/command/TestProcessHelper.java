@@ -6,6 +6,10 @@ import static org.junit.Assert.assertTrue;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.StandardOpenOption;
+import java.lang.management.ManagementFactory;
+import java.lang.management.ThreadMXBean;
+import java.util.Arrays;
+import java.util.List;
 
 import org.apache.commons.exec.OS;
 import org.junit.Test;
@@ -204,7 +208,7 @@ public class TestProcessHelper {
 		if (OS.isFamilyWindows()) {
 			h.setSingleLineCommand("cmd /c echo %PATH%");
 		} else {
-			h.addToCommandLine("bash -c \"echo $PATH\"");
+			h.setSingleLineCommand("bash -c \"echo $PATH\"");
 		}
 		h.execute();
 		int countStd = 0;
@@ -415,6 +419,84 @@ public class TestProcessHelper {
 			}
 		}
 		assertEquals("wrong number arguments", 2, countStd);
+	}
+
+	@Test
+	public void testSplitCommandLine() {
+		assertEquals(Arrays.asList("ls", "-l"), ProcessHelper.splitCommandLine("  ls   -l "));
+		assertEquals(Arrays.asList("sh", "-c", "echo a b | wc -w"), ProcessHelper.splitCommandLine("sh -c \"echo a b | wc -w\""));
+		assertEquals(Arrays.asList("ls", "/data/my files"), ProcessHelper.splitCommandLine("ls '/data/my files'"));
+		assertEquals(Arrays.asList("echo", "it's"), ProcessHelper.splitCommandLine("echo \"it's\""));
+		assertEquals(Arrays.asList("x", "a=b c", ""), ProcessHelper.splitCommandLine("x a=\"b c\" \"\""));
+		assertEquals(Arrays.asList("cmd", "/c", "dir", "C:\\temp"), ProcessHelper.splitCommandLine("cmd /c dir C:\\temp"));
+	}
+
+	@Test(expected = IllegalArgumentException.class)
+	public void testSplitCommandLineUnbalancedQuotes() {
+		ProcessHelper.splitCommandLine("sh -c \"echo a");
+	}
+
+	private static List<String> runAndCollect(ProcessHelper h) throws Exception {
+		List<String> lines = new java.util.ArrayList<>();
+		h.setSendErrOutputToStdOut(true);
+		h.execute();
+		while (h.next()) {
+			if (h.hasCurrentStdLine()) {
+				lines.add(h.getStdCurrentOutLine());
+			}
+		}
+		return lines;
+	}
+
+	@Test
+	public void testSingleLineShellCommandWithQuotes() throws Exception {
+		if (OS.isFamilyWindows()) {
+			return;
+		}
+		ProcessHelper h = new ProcessHelper();
+		h.setSingleLineCommand("sh -c \"echo a b | wc -w\"");
+		List<String> lines = runAndCollect(h);
+		assertEquals("Exit code wrong, output: " + lines, 0, h.getExitCode());
+		assertEquals(1, lines.size());
+		assertEquals("2", lines.get(0).trim());
+	}
+
+	@Test
+	public void testSingleLineArgumentWithSpaces() throws Exception {
+		if (OS.isFamilyWindows()) {
+			return;
+		}
+		java.nio.file.Path dir = Files.createTempDirectory("tcommand test");
+		Files.write(dir.resolve("my file.txt"), "content".getBytes("UTF-8"));
+		ProcessHelper h = new ProcessHelper();
+		h.setSingleLineCommand("cat '" + dir.resolve("my file.txt") + "'");
+		List<String> lines = runAndCollect(h);
+		assertEquals("Exit code wrong, output: " + lines, 0, h.getExitCode());
+		assertEquals(Arrays.asList("content"), lines);
+	}
+
+	@Test
+	public void testNextDoesNotBusyWait() throws Exception {
+		ThreadMXBean bean = ManagementFactory.getThreadMXBean();
+		ProcessHelper h = new ProcessHelper();
+		h.addToCommandLine("java");
+		h.addToCommandLine("de.jlo.talendcomp.command.DummyProcessSilent");
+		h.addToCommandLine(2000);
+		h.setWorkDir(Utils.getNativeFilePath(System.getProperty("user.dir") + "/target/test-classes"));
+		h.execute();
+		long cpuStart = bean.getCurrentThreadCpuTime();
+		long start = System.currentTimeMillis();
+		int countTrue = 0;
+		while (h.next()) {
+			countTrue++;
+		}
+		long waitedMs = System.currentTimeMillis() - start;
+		long cpuMs = (bean.getCurrentThreadCpuTime() - cpuStart) / 1000000l;
+		System.out.println("TEST: waited " + waitedMs + " ms, cpu time " + cpuMs + " ms");
+		assertEquals("next() returned true without a line", 0, countTrue);
+		assertTrue("Did not wait for the process", waitedMs >= 1000);
+		assertTrue("Busy waiting: cpu time " + cpuMs + " ms", cpuMs < 200);
+		assertEquals(0, h.getExitCode());
 	}
 
 }
