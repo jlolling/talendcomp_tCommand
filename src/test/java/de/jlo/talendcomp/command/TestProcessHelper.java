@@ -516,4 +516,54 @@ public class TestProcessHelper {
 		assertEquals(Arrays.asList("end:1"), lines);
 	}
 
+	private static ProcessHelper runShell(String script, String errorDetectionString) throws Exception {
+		ProcessHelper h = new ProcessHelper();
+		h.addToCommandLine("sh").addToCommandLine("-c").addToCommandLine(script);
+		h.setErrorDetectionString(errorDetectionString);
+		h.execute();
+		while (h.next()) {
+		}
+		h.getExitCode();
+		return h;
+	}
+
+	@Test
+	public void testErrorMessageOfDetection() throws Exception {
+		if (OS.isFamilyWindows()) {
+			return;
+		}
+		ProcessHelper h = runShell("echo ok; echo 'java.lang.Exception: x' >&2; echo '  at A.b' >&2; echo more", "Exception");
+		assertTrue(h.isErrorDetectedByOutput());
+		assertTrue(h.successful() == false);
+		assertEquals("java.lang.Exception: x", h.getErrorLineDetected());
+		// only the lines of the output with the match, separated by line breaks
+		assertEquals("java.lang.Exception: x\n  at A.b", h.getErrorMessage());
+	}
+
+	@Test
+	public void testErrorMessageOfDetectionTruncated() throws Exception {
+		if (OS.isFamilyWindows()) {
+			return;
+		}
+		ProcessHelper h = runShell("echo ERROR: start; i=1; while [ $i -le 30 ]; do echo line$i; i=$((i+1)); done", "ERROR:");
+		String[] lines = h.getErrorMessage().split("\n");
+		assertEquals(ProcessHelper.MAX_ERROR_MESSAGE_LINES + 1, lines.length);
+		assertEquals("ERROR: start", lines[0]);
+		assertEquals("line19", lines[ProcessHelper.MAX_ERROR_MESSAGE_LINES - 1]);
+		assertEquals("...", lines[ProcessHelper.MAX_ERROR_MESSAGE_LINES]);
+	}
+
+	@Test
+	public void testErrorDetectionDisabledByEmptyText() throws Exception {
+		if (OS.isFamilyWindows()) {
+			return;
+		}
+		for (String text : new String[] {"", "  ", null}) {
+			ProcessHelper h = runShell("echo Exception; echo other >&2", text);
+			assertTrue("detected with text [" + text + "]", h.isErrorDetectedByOutput() == false);
+			assertTrue("not successful with text [" + text + "]", h.successful());
+			assertEquals(null, h.getErrorMessage());
+		}
+	}
+
 }

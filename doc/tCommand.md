@@ -77,7 +77,7 @@ The column *Input* names the kind of field:
 
 | Setting (UI label) | Internal name | Input | Default | Description |
 |---|---|---|---|---|
-| Output content to detect errors | `ERROR_DETECTION_STRING` | Java code (String) | `"Exception"` | If any line of the standard **or** error output contains this text (case sensitive, leading and trailing spaces of the setting are removed), the process counts as failed, even with the expected exit code. Empty (`""` or no value): no detection. **Note:** with the default, a command that prints the word `Exception` fails although it ends with exit code 0. Set it to `""` if the output may contain this word, or to a more specific text (for example `"ERROR:"`). |
+| Output content to detect errors | `ERROR_DETECTION_STRING` | Java code (String) | `"Exception"` | If any line of the standard **or** error output contains this text (case sensitive, leading and trailing spaces of the setting are removed), the process counts as failed, even with the expected exit code. Empty (`""`, only spaces or no value): no detection (up to version 1.6 `""` matched every line, so every process with output failed). **Note:** with the default, a command that prints the word `Exception` fails although it ends with exit code 0. Set it to `""` if the output may contain this word, or to a more specific text (for example `"ERROR:"`). |
 
 ## Command line rules
 
@@ -161,7 +161,7 @@ Lines of the error output alone do **not** make the process fail; many programs 
 |---|---|---|
 | Exit code differs | Exception `Process failed with exit code: <code>` | `SUCCESSFUL` = false |
 | Killed after *Max Runtime* | Exception `Process was killed. Exit code: <code>` | `SUCCESSFUL` = false, `KILLED` = true |
-| Error text found in the output | Exception `Process failed because error output detected: <message>` | `SUCCESSFUL` = false, `ERROR_MESSAGE` set |
+| Error text found in the output | Exception `Process failed because the output contains the error text "<text>":` followed by `ERROR_MESSAGE` in the next lines | `SUCCESSFUL` = false, `ERROR_MESSAGE` set |
 | Program not found, process cannot start, no command | Exception `Start of process: [...] failed: ...` or `No command was set!` | **also an exception** |
 
 The return values are set before the exception is thrown, so `EXIT_VALUE`, `ERROR_MESSAGE` and so on can be read in an `OnSubjobError` / `OnComponentError` branch or in `tLogCatcher`. All rows were already passed to the flows when the exception comes.
@@ -175,7 +175,7 @@ Typical use with *Die On Error* off: an `OnSubjobOk` or *Run if* connection with
 | `EXIT_VALUE` | Integer | after | Exit code of the process. A killed process has the exit code of the kill signal (Linux/macOS: `143`). |
 | `SUCCESSFUL` | Boolean | after | `true` if the process was successful (see [Error handling](#error-handling)). Up to version 1.6 the Studio outline showed the type Integer, but the value was always a `Boolean`. |
 | `KILLED` | Boolean | after | `true` if the process was killed because of *Max Runtime*. |
-| `ERROR_MESSAGE` | String | after | With error text detection: the output lines from the line with the error text on, joined without line breaks (lines of both outputs can be mixed). Otherwise `null`, or the message of a read error. |
+| `ERROR_MESSAGE` | String | after | With error text detection: the first line that contains the error text and the following lines of the **same** output (standard or error output; with *Send error output as standard output* both count as one), at most 20 lines, separated by `\n`. More lines are shown as a last line `...`. Typically the exception and its stack trace. Otherwise the message of a start or read error, or `null`. |
 | `STDOUT_NB_LINE` | Integer | after | Number of rows sent into the flow *Standard Output*. `0` if the flow is not connected or in mode *to global variable*. |
 | `ERROUT_NB_LINE` | Integer | after | Number of rows sent into the flow *Error Output*. `0` if the flow is not connected, in mode *to global variable* or with *Send error output as standard output*. |
 | `OUTPUT` | String | after | Only in mode *to global variable*: the complete standard output, every line ending with `\n`. `null` if there was no output. |
@@ -226,7 +226,8 @@ Output **to global variable**, no flow. In the next subjob (`OnSubjobOk`) a `tJa
 | `Start of process: [<program>] failed: Execution failed (Exit value: -559038737)` | The program was not found (not in the `PATH`, wrong path) or cannot be executed (no execute permission). Give the full path, check the permissions, or call it through `sh` / `cmd /c`. |
 | `No command was set!` | *Use Array Command* with an empty table or only `null` values. |
 | `single line command cannot be null or empty` | The *Command* expression is empty or `null`, for example an unset context variable. |
-| `Process failed because error output detected: ...` although the command worked | The output contains the text of *Output content to detect errors* (default `"Exception"`). Set the advanced setting to `""` or to a more specific text. |
+| `Process failed because the output contains the error text "..."` although the command worked | The output contains the text of *Output content to detect errors* (default `"Exception"`); the lines after the message show where. Set the advanced setting to `""` or to a more specific text. |
+| Every command fails with `error output detected` (version up to 1.6) | *Output content to detect errors* is `""`. Up to 1.6 an empty text matched every line; update to 1.7 or remove the value. |
 | `Process failed with exit code: <code>` | The program ended with an exit code other than *Expected exit code for success*. Check the error output (connect *Error Output* or switch on *Send output also to console*). |
 | `Unbalanced quotes in command: ...` | A quote in the *Single Command* is not closed, often because a variable value contains a quote. Use *Use Array Command*. |
 | `sh: <command>: command not found`, exit code 127, with `sh -c` | Component version up to 1.6 with *Single Command*: the argument got quotes around it. Update to 1.7 or use *Use Array Command* with the rows `"sh"`, `"-c"`, `"<command>"`. |

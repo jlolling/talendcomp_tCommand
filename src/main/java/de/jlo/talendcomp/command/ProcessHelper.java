@@ -68,6 +68,12 @@ public class ProcessHelper {
 	private volatile boolean errorDetectedByOutput = false;
 	private String errorLineDetected = null;
 	private String errorMessage = null;
+	/** maximum number of output lines kept for the error message of the error detection */
+	public static final int MAX_ERROR_MESSAGE_LINES = 20;
+	// guarded by errorLines
+	private final List<String> errorLines = new ArrayList<>();
+	private String errorDetectedInOutput = null; // STD or ERR, the output of the first match
+	private boolean errorLinesTruncated = false;
 	
 	public ProcessHelper() {
 		environmentMap.putAll(System.getenv()); // do not use the env map directly because not modifiable
@@ -268,7 +274,6 @@ public class ProcessHelper {
 			public void run() {
 				BufferedReader reader = streamProvider.getStandardOutReader();
 				String line = null;
-				StringBuilder emb = new StringBuilder();
 				do {
 					try {
 						line = reader.readLine();
@@ -290,13 +295,7 @@ public class ProcessHelper {
 							if (listener != null) {
 								listener.info(line);
 							}
-							if (errorDetectionString != null && line.contains(errorDetectionString)) {
-								errorDetectedByOutput = true;
-								errorLineDetected = line;
-							}
-							if (errorDetectedByOutput) {
-								emb.append(line);
-							}
+							checkErrorDetection(OUTPUT_STD, line);
 						}
 					} catch (IOException e) {
 						errorMessage = e.getMessage();
@@ -311,12 +310,6 @@ public class ProcessHelper {
 				stdQueue.add(endMarker); // to notify about the end
 				stdPumpThreadFinished = true;
 				signalOutput();
-				if (errorMessage != null) {
-					emb.append(errorMessage);
-				}
-				if (emb.length() > 0) {
-					errorMessage = emb.toString();
-				}
 			}
 			
 		};
@@ -326,7 +319,6 @@ public class ProcessHelper {
 			public void run() {
 				BufferedReader reader = streamProvider.getErrorOutReader();
 				String line = null;
-				StringBuilder emb = new StringBuilder();
 				do {
 					try {
 						line = reader.readLine();
@@ -368,13 +360,7 @@ public class ProcessHelper {
 									listener.error(line);
 								}
 							}
-							if (errorDetectionString != null && line.contains(errorDetectionString)) {
-								errorDetectedByOutput = true;
-								errorLineDetected = line;
-							}
-							if (errorDetectedByOutput) {
-								emb.append(line);
-							}
+							checkErrorDetection(sendErrOutputToStdOut ? OUTPUT_STD : OUTPUT_ERR, line);
 						}
 					} catch (IOException e) {
 						errorMessage = e.getMessage();
@@ -389,17 +375,42 @@ public class ProcessHelper {
 				errQueue.add(endMarker); // to notify about the end
 				errPumpThreadFinished = true;
 				signalOutput();
-				if (errorMessage != null) {
-					emb.append(errorMessage);
-				}
-				if (emb.length() > 0) {
-					errorMessage = emb.toString();
-				}
 			}
 			
 		};
 		stdStreamer.start();
 		errStreamer.start();
+	}
+	
+	private static final String OUTPUT_STD = "STD";
+	private static final String OUTPUT_ERR = "ERR";
+	
+	/**
+	 * Checks a line for the error detection text. The first matching line and the following lines
+	 * of the same output (up to MAX_ERROR_MESSAGE_LINES) are kept for the error message.
+	 * @param output STD or ERR, the output (flow) the line goes to
+	 * @param line the output line
+	 */
+	private void checkErrorDetection(String output, String line) {
+		if (errorDetectionString == null) {
+			return;
+		}
+		synchronized (errorLines) {
+			if (errorDetectedInOutput == null) {
+				if (line.contains(errorDetectionString)) {
+					errorDetectedInOutput = output;
+					errorLineDetected = line;
+					errorLines.add(line);
+					errorDetectedByOutput = true;
+				}
+			} else if (errorDetectedInOutput.equals(output)) {
+				if (errorLines.size() < MAX_ERROR_MESSAGE_LINES) {
+					errorLines.add(line);
+				} else {
+					errorLinesTruncated = true;
+				}
+			}
+		}
 	}
 	
 	private void signalOutput() {
@@ -625,9 +636,16 @@ public class ProcessHelper {
 		return errorDetectionString;
 	}
 
+	/**
+	 * Set the text which marks the process as failed if an output line contains it.
+	 * @param errorDetectionString text, leading and trailing spaces are removed, null or empty disables the detection
+	 */
 	public void setErrorDetectionString(String errorDetectionString) {
 		if (errorDetectionString != null) {
 			errorDetectionString = errorDetectionString.trim();
+			if (errorDetectionString.isEmpty()) {
+				errorDetectionString = null;
+			}
 		}
 		this.errorDetectionString = errorDetectionString;
 	}
@@ -640,7 +658,21 @@ public class ProcessHelper {
 		return errorLineDetected;
 	}
 
+	/**
+	 * @return with error detection: the output line containing the error text and the following
+	 *   lines of the same output (at most MAX_ERROR_MESSAGE_LINES, then "..."), separated by line breaks.
+	 *   Otherwise the message of a start or read error, or null.
+	 */
 	public String getErrorMessage() {
+		synchronized (errorLines) {
+			if (errorLines.isEmpty() == false) {
+				StringBuilder sb = new StringBuilder(String.join("\n", errorLines));
+				if (errorLinesTruncated) {
+					sb.append("\n...");
+				}
+				return sb.toString();
+			}
+		}
 		return errorMessage;
 	}
 
