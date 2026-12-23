@@ -16,6 +16,9 @@ Some differences:
 * New setting for maximum runtime - to kill the process if max duration reached
 * New setting for the expected exit code for successful finished process
 
+## Compatibility
+The component works with Talend Studio and with [Talaxie](https://talaxie.github.io/) ([talaxie.deilink.fr](https://talaxie.deilink.fr)), the open source alternative to Talend Studio.
+
 ## Documentation
 The complete description of all settings, the command line rules, the error handling and the return values: [doc/tCommand.md](doc/tCommand.md)
 
